@@ -1,0 +1,11 @@
+base_url: "https://ota.hddq.org"
+
+modules:
+  - id: "softkeystore"
+    repo: "hddq/softkeystore"
+    zip_pattern: "softkeystore-*.zip"
+    changelog: "CHANGELOG.md"
+
+  - id: "vanadium-webview"
+    repo: "hddq/magisk-vanadium-webview"
+    zip_pattern: "VanadiumSystemWebView-*.zip"

@@ -1,0 +1,111 @@
+name: Deploy OTA
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - modules.yml
+      - src/**
+      - flake.nix
+      - flake.lock
+      - .github/workflows/deploy.yml
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode: deploy to Cloudflare Pages, or check-only to inspect latest releases"
+        type: choice
+        default: "deploy"
+        options:
+          - deploy
+          - check-only
+      module_filter:
+        description: "Optional module id or repo filter (used in check-only mode)"
+        type: string
+        required: false
+        default: ""
+  repository_dispatch:
+    types:
+      - module-released
+      - update-ota
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log trigger context
+        run: |
+          {
+            echo "### Trigger Context"
+            echo "- **Event**: \`${{ github.event_name }}\`"
+            if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+              echo "- **Dispatch action**: \`${{ github.event.action }}\`"
+              echo "- **Payload repo**: \`${{ github.event.client_payload.repo }}\`"
+              echo "- **Payload tag**: \`${{ github.event.client_payload.tag }}\`"
+            elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "- **Mode**: \`${{ inputs.mode || 'deploy' }}\`"
+              if [ -n "${{ inputs.module_filter }}" ]; then
+                echo "- **Module filter**: \`${{ inputs.module_filter }}\`"
+              fi
+            fi
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Enable Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@v15
+
+      - name: Check latest releases (check-only mode)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'check-only'
+        env:
+          GH_TOKEN: ${{ secrets.GH_READ_TOKEN || github.token }}
+          MODULE_FILTER: ${{ inputs.module_filter }}
+        run: |
+          set -euo pipefail
+          args=(--config modules.yml)
+          if [ -n "$MODULE_FILTER" ]; then
+            args+=(--module "$MODULE_FILTER")
+          fi
+          nix develop --command python3 -m ota check "${args[@]}"
+
+      - name: Build OTA metadata
+        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'check-only'
+        env:
+          GH_TOKEN: ${{ secrets.GH_READ_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          nix develop --command python3 -m ota build \
+            --config modules.yml \
+            --output dist
+
+      - name: Validate Cloudflare Pages secrets
+        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'check-only'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+
+      - name: Publish OTA metadata to Cloudflare Pages
+        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'check-only'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=ota-hddq-org --branch=main
